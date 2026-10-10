@@ -44,6 +44,7 @@
 #define XML_ATTRIBUTE_INTENSITY "Intensity"
 #define XML_ATTRIBUTE_HEIGHT_ONLY_MODE "HeightOnlyMode"
 #define XML_ATTRIBUTE_AUTO_FOLLOW "AutoFollow"
+#define XML_ATTRIBUTE_CONTROL_MODE "ControlMode"
 #define XML_ATTRIBUTE_DISPLAY_TIME_IN_SECONDS "DisplayTimeInSeconds"
 #define XML_TAG_CUSTOM_OSC_TARGETS "CustomOscTargets"
 #define XML_TAG_CUSTOM_OSC_TARGET "CustomOscTarget"
@@ -77,6 +78,7 @@ EncoderSettings::EncoderSettings():
     animatorSettings.enable = DEFAULT_ANIMATOR_ON;
     animatorSettings.autoFollow = DEFAULT_ANIMATOR_AUTOFOLLOW;
     animatorSettings.displayTimeInSeconds = DEFAULT_ANIMATOR_DISPLAY_TIME_IN_SECONDS;
+    animatorSettings.controlMode = DEFAULT_ANIMATOR_CONTROL_MODE;
 }
 
 EncoderSettings::~EncoderSettings()
@@ -134,6 +136,7 @@ XmlElement* EncoderSettings::getAsXmlElement(String tagName) const
     animatorXml->setAttribute(XML_ATTRIBUTE_ENABLE, animatorSettings.enable);
     animatorXml->setAttribute(XML_ATTRIBUTE_AUTO_FOLLOW, animatorSettings.autoFollow);
     animatorXml->setAttribute(XML_ATTRIBUTE_DISPLAY_TIME_IN_SECONDS, animatorSettings.displayTimeInSeconds);
+    animatorXml->setAttribute(XML_ATTRIBUTE_CONTROL_MODE, (int)animatorSettings.controlMode);
     element->addChildElement(animatorXml);
 	
     XmlElement* distanceEncoding = new XmlElement(XML_TAG_DISTANCE_ENCODING);
@@ -235,6 +238,9 @@ void EncoderSettings::loadFromXml(XmlElement* element)
         animatorSettings.enable = animatorXml->getBoolAttribute(XML_ATTRIBUTE_ENABLE, DEFAULT_ANIMATOR_ON);
         animatorSettings.autoFollow = animatorXml->getBoolAttribute(XML_ATTRIBUTE_AUTO_FOLLOW, DEFAULT_ANIMATOR_AUTOFOLLOW);
         animatorSettings.displayTimeInSeconds = animatorXml->getBoolAttribute(XML_ATTRIBUTE_DISPLAY_TIME_IN_SECONDS, DEFAULT_ANIMATOR_DISPLAY_TIME_IN_SECONDS);
+        // Clamped, so a file written by a newer build can't select a mode this one doesn't have.
+        animatorSettings.controlMode = (AnimatorControlMode)jlimit(0, (int)AnimatorControlMode::DuringClipsOnly,
+            animatorXml->getIntAttribute(XML_ATTRIBUTE_CONTROL_MODE, (int)DEFAULT_ANIMATOR_CONTROL_MODE));
     }
     
     XmlElement* distanceEncoding = element->getChildByName(XML_TAG_DISTANCE_ENCODING);

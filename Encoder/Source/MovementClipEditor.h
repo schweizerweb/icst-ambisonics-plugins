@@ -368,8 +368,13 @@ private:
 
     // Spline/Polygon: joins each sub-path's last waypoint back to its first.
     juce::ToggleButton closedPathToggle;
-    InfoIconButton closedPathInfo { "Closed path: each sub-path runs from its last waypoint back to "
-                                    "its first, so the figure is a loop rather than an open line.\n\n"
+    InfoIconButton closedPathInfo { "Closed path makes the movement end where it began.\n\n"
+                                    "Spline / Polygon: each sub-path runs from its last waypoint back "
+                                    "to its first, so the figure is a loop rather than an open line.\n\n"
+                                    "Lissajous: the figure is followed by a return to its starting "
+                                    "point. A Lissajous only closes on its own when Frequency x "
+                                    "Rotations lands on a whole or half number on both axes, so most "
+                                    "settings otherwise stop part-way round.\n\n"
                                     "Because a closed path finishes where it started, it can also be "
                                     "repeated without Palindrome - an open one would snap back to its "
                                     "beginning at every repeat." };
@@ -415,6 +420,7 @@ private:
     bool showsWaypointTable() const;
     bool showsCount() const;
     bool showsRadiusChange() const;
+    bool showsClosedPathToggle() const;
     bool showsTension() const;
     bool showsHeightRise() const;
     bool showsFreqA() const;

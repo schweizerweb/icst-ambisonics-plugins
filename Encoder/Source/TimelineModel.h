@@ -53,6 +53,14 @@ inline bool movementTypeUsesWaypoints(MovementType type)
     return type == MovementType::Spline || type == MovementType::Polygon;
 }
 
+// Types offering the "Closed path" option. Spline/Polygon join their last waypoint back to their
+// first; Lissajous returns to its starting point, which it only reaches on its own when
+// freq x rotations lands on a whole or half number on both axes (and the phase doesn't break it).
+inline bool movementTypeSupportsClosedPath(MovementType type)
+{
+    return movementTypeUsesWaypoints(type) || type == MovementType::Lissajous;
+}
+
 // Open-ended paths that end somewhere other than where they started, so repeating them without
 // Palindrome snaps visibly at every repeat boundary. Circle/Spiral/Lissajous/Rose/Helix are left
 // out deliberately: the first four genuinely close at integer parameters, and Spiral has never been
@@ -238,7 +246,7 @@ struct MovementClip : public Clip
 // perfectly well without Palindrome - which the type-only rule above cannot express.
 inline bool movementClipRequiresPalindromeForRepeat(const MovementClip& clip)
 {
-    if (movementTypeUsesWaypoints(clip.movementType) && clip.closedPath)
+    if (movementTypeSupportsClosedPath(clip.movementType) && clip.closedPath)
         return false;
 
     return movementTypeRequiresPalindromeForRepeat(clip.movementType);

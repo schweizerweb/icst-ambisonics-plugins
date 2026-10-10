@@ -71,11 +71,38 @@ public:
     
     void applyTransform(Vector3D<double>* pt);
     void applyInverseTransform(Vector3D<double>* pt);
+
+    // Set while an Animator clip is driving the corresponding property of this group. While set,
+    // host automation writes to that property are ignored - the Animator and the automation lane
+    // both wrote the same destination with no arbitration, so an automated group simply ignored the
+    // Animator.
+    //
+    // Three independent flags, because the three are driven by different clips: a movement clip
+    // owns the position, an action clip owns rotation and/or stretch. Automating the stretch of a
+    // group whose position the Animator drives therefore still works.
+    //
+    // Position is intercepted in AudioParameterFloatAmbi::setValue; rotation and stretch reach the
+    // group through AudioParams::parameterValueChanged instead, so both paths check these.
+    //
+    // Atomic because the Animator sets them from the audio thread while the host may be writing
+    // parameters from another.
+    void setAnimatorOwnsPosition(bool shouldOwn) { animatorOwnsPosition.store(shouldOwn, std::memory_order_relaxed); }
+    bool getAnimatorOwnsPosition() const { return animatorOwnsPosition.load(std::memory_order_relaxed); }
+
+    void setAnimatorOwnsRotation(bool shouldOwn) { animatorOwnsRotation.store(shouldOwn, std::memory_order_relaxed); }
+    bool getAnimatorOwnsRotation() const { return animatorOwnsRotation.load(std::memory_order_relaxed); }
+
+    void setAnimatorOwnsStretch(bool shouldOwn) { animatorOwnsStretch.store(shouldOwn, std::memory_order_relaxed); }
+    bool getAnimatorOwnsStretch() const { return animatorOwnsStretch.load(std::memory_order_relaxed); }
+
     
 private:
     void compensateGroupPointMovement(Vector3D<double> originalVector);
     
 private:
+    std::atomic<bool> animatorOwnsPosition { false };
+    std::atomic<bool> animatorOwnsRotation { false };
+    std::atomic<bool> animatorOwnsStretch  { false };
     Array<AmbiPoint*> groupPoints;
     Quaternion<double> rotationQuaternion;
     Matrix3D<double> rotationMatrix;

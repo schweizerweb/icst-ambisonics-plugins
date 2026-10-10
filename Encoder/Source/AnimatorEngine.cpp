@@ -1,4 +1,5 @@
 #include "AnimatorEngine.h"
+#include "TimelineGroupBinding.h"
 #include "../../Common/MathHelper.h"
 #include "../../Common/PerlinNoise.h"
 
@@ -8,6 +9,10 @@ AnimatorEngine::AnimatorEngine()
 
 void AnimatorEngine::reset(juce::OwnedArray<TimelineModel>* timelines, AmbiSourceSet* sourceSet, double sampleRate_, AnimatorSettings* animatorSettings)
 {
+    // Held for the whole function: copyTimelines() below walks the caller's live array, and the
+    // host may call this from a thread other than the one editing it. See getTimelinesLock().
+    const juce::ScopedLock lock(timelinesLock);
+
     // Store references
     sampleRate = sampleRate_;
     pSourceSet = sourceSet;
@@ -17,6 +22,7 @@ void AnimatorEngine::reset(juce::OwnedArray<TimelineModel>* timelines, AmbiSourc
     copyTimelines(timelines);
     
     // Reset state
+    releaseAllOwnership();
     activeMovements.clear();
     activeActions.clear();
     clipSchedule.clear();
@@ -46,6 +52,32 @@ void AnimatorEngine::reset(juce::OwnedArray<TimelineModel>* timelines, AmbiSourc
         }
     }
     
+    // Per-timeline clip spans, for the control modes that own a group between clips as well as
+    // during them.
+    timelineSpans.clearQuick();
+    timelineSpans.resize(copiedTimelines.size());
+
+    for (int timelineIdx = 0; timelineIdx < copiedTimelines.size(); ++timelineIdx)
+    {
+        auto& span = timelineSpans.getReference(timelineIdx);
+        auto* timeline = copiedTimelines[timelineIdx];
+        if (timeline == nullptr) continue;
+
+        for (const auto& clip : timeline->movement.clips)
+        {
+            span.movementStart = span.hasMovement ? juce::jmin(span.movementStart, clip.start) : clip.start;
+            span.movementEnd   = span.hasMovement ? juce::jmax(span.movementEnd, clip.end())   : clip.end();
+            span.hasMovement = true;
+        }
+
+        for (const auto& clip : timeline->actions.clips)
+        {
+            span.actionStart = span.hasAction ? juce::jmin(span.actionStart, clip.start) : clip.start;
+            span.actionEnd   = span.hasAction ? juce::jmax(span.actionEnd, clip.end())   : clip.end();
+            span.hasAction = true;
+        }
+    }
+
     // Sort clips by start time
     std::sort(clipSchedule.begin(), clipSchedule.end());
     
@@ -83,6 +115,8 @@ void AnimatorEngine::processAnimationAt(ms_t positionMs)
     processActiveMovements(positionMs);
     processActiveActions(positionMs);
     
+    updateOwnership(positionMs);
+
     lastPositionMs = positionMs;
 }
 
@@ -156,7 +190,7 @@ void AnimatorEngine::updateActiveMovements(ms_t currentTimeMs)
         const auto& schedule = clipSchedule[nextScheduledClipIndex];
         
         if (schedule.timelineIndex < (pSourceSet ? pSourceSet->groupCount() : 0) &&
-            pSourceSet->getActiveGroup(schedule.timelineIndex))
+            TimelineGroupBinding::groupForTimeline(pSourceSet, schedule.timelineIndex))
         {
             auto* timeline = copiedTimelines[schedule.timelineIndex];
             
@@ -195,7 +229,7 @@ void AnimatorEngine::updateActiveMovements(ms_t currentTimeMs)
         if (currentTimeMs >= movement.actualStartTime + movement.clip.length ||
             !pSourceSet ||
             movement.timelineIndex >= pSourceSet->groupCount() ||
-            !pSourceSet->getActiveGroup(movement.timelineIndex))
+            !TimelineGroupBinding::groupForTimeline(pSourceSet, movement.timelineIndex))
         {
             shouldRemove = true;
         }
@@ -215,7 +249,7 @@ void AnimatorEngine::updateActiveMovements(ms_t currentTimeMs)
         if (currentTimeMs >= action.actualStartTime + action.clip.length ||
             !pSourceSet ||
             action.timelineIndex >= pSourceSet->groupCount() ||
-            !pSourceSet->getActiveGroup(action.timelineIndex))
+            !TimelineGroupBinding::groupForTimeline(pSourceSet, action.timelineIndex))
         {
             shouldRemove = true;
         }
@@ -256,7 +290,7 @@ void AnimatorEngine::processActiveMovements(ms_t currentTimeMs)
     {
         // Skip if timeline index is invalid or group doesn't exist
         if (movement.timelineIndex >= pSourceSet->groupCount() ||
-            !pSourceSet->getActiveGroup(movement.timelineIndex))
+            !TimelineGroupBinding::groupForTimeline(pSourceSet, movement.timelineIndex))
         {
             continue;
         }
@@ -279,6 +313,7 @@ void AnimatorEngine::processActiveMovements(ms_t currentTimeMs)
         progress = AnimatorMath::applyEasing(movement.clip, progress);
 
         auto position = calculateMovementPosition(movement, progress);
+
         pSourceSet->setGroupXyz(movement.timelineIndex, position.x, position.y, position.z, true);
     }
 }
@@ -327,6 +362,12 @@ void AnimatorEngine::setAnimatorState(bool enable)
     if(change)
     {
         pAnimatorSettings->enable = enable;
+
+        // Switching the Animator off must hand every group back immediately, or automation would
+        // stay blocked on whichever groups happened to be mid-clip.
+        if (!enable)
+            releaseAllOwnership();
+
         sendChangeMessage();
         if(enable)
         {
@@ -366,6 +407,27 @@ void AnimatorEngine::setDisplayTimeInSeconds(bool enable)
         pAnimatorSettings->displayTimeInSeconds = enable;
         sendChangeMessage();
     }
+}
+
+void AnimatorEngine::setControlMode(AnimatorControlMode mode)
+{
+    if (pAnimatorSettings == nullptr || pAnimatorSettings->controlMode == mode)
+        return;
+
+    pAnimatorSettings->controlMode = mode;
+
+    // The new mode may own less than the old one did, and updateOwnership() only runs while the
+    // transport is moving - so hand everything back now and let the next tick re-claim what the new
+    // mode actually wants. Without this, narrowing the mode could leave a group blocked for good.
+    releaseAllOwnership();
+
+    sendChangeMessage();
+}
+
+AnimatorControlMode AnimatorEngine::getControlMode() const
+{
+    return pAnimatorSettings != nullptr ? pAnimatorSettings->controlMode
+                                        : DEFAULT_ANIMATOR_CONTROL_MODE;
 }
 
 bool AnimatorEngine::getDisplayTimeInSeconds()
@@ -441,6 +503,113 @@ void AnimatorEngine::clearJitterOffsets(const ActiveAction& activeAction)
             source->setJitterOffset(juce::Vector3D<double>());
 }
 
+void AnimatorEngine::updateOwnership(ms_t positionMs)
+{
+    if (pSourceSet == nullptr || pAnimatorSettings == nullptr)
+        return;
+
+    const auto mode = pAnimatorSettings->controlMode;
+
+    auto within = [positionMs](ms_t from, ms_t to) { return positionMs >= from && positionMs <= to; };
+
+    for (int timelineIndex = 0; timelineIndex < pSourceSet->groupCount(); ++timelineIndex)
+    {
+        auto* group = TimelineGroupBinding::groupForTimeline(pSourceSet, timelineIndex);
+        if (group == nullptr)
+            continue;
+
+        const auto span = (timelineIndex < timelineSpans.size()) ? timelineSpans[timelineIndex]
+                                                                 : TimelineSpan();
+
+        // A property is only ever owned if the timeline has clips that drive it at all - an action
+        // clip never takes the position away from automation, and vice versa.
+        bool ownPosition = false, ownRotation = false, ownStretch = false;
+
+        switch (mode)
+        {
+            case AnimatorControlMode::WhileEnabled:
+                ownPosition = span.hasMovement;
+                ownRotation = ownStretch = span.hasAction;
+                break;
+
+            case AnimatorControlMode::PerLayerSpan:
+                ownPosition = span.hasMovement && within(span.movementStart, span.movementEnd);
+                ownRotation = ownStretch = span.hasAction && within(span.actionStart, span.actionEnd);
+                break;
+
+            case AnimatorControlMode::CombinedSpan:
+            {
+                // One span covering both layers, so position and rotation/stretch are handed over
+                // at the same two instants instead of at four different ones.
+                bool any = false;
+                ms_t from = 0, to = 0;
+
+                if (span.hasMovement) { from = span.movementStart; to = span.movementEnd; any = true; }
+
+                if (span.hasAction)
+                {
+                    from = any ? juce::jmin(from, span.actionStart) : span.actionStart;
+                    to   = any ? juce::jmax(to,   span.actionEnd)   : span.actionEnd;
+                    any = true;
+                }
+
+                const bool inside = any && within(from, to);
+                ownPosition = span.hasMovement && inside;
+                ownRotation = ownStretch = span.hasAction && inside;
+                break;
+            }
+
+            case AnimatorControlMode::DuringClipsOnly:
+            default:
+            {
+                for (const auto& movement : activeMovements)
+                    if (movement.timelineIndex == timelineIndex && !movement.clip.muted)
+                        ownPosition = true;
+
+                for (const auto& action : activeActions)
+                {
+                    if (action.timelineIndex != timelineIndex || action.clip.muted)
+                        continue;
+
+                    for (const auto& actionDef : action.clip.actions)
+                    {
+                        if (actionDef.getTiming() == TimingType::None)
+                            continue;
+
+                        if (AnimatorMath::isRotationAction(actionDef.getAction()))
+                            ownRotation = true;
+                        else if (actionDef.getAction() == ActionType::Stretch)
+                            ownStretch = true;
+                    }
+                }
+                break;
+            }
+        }
+
+        group->setAnimatorOwnsPosition(ownPosition);
+        group->setAnimatorOwnsRotation(ownRotation);
+        group->setAnimatorOwnsStretch(ownStretch);
+    }
+}
+
+void AnimatorEngine::releaseAllOwnership()
+{
+    if (pSourceSet == nullptr)
+        return;
+
+    // Everything the Animator can claim - used when the engine resets or is switched off, where
+    // nothing should stay blocked.
+    for (int i = 0; i < pSourceSet->groupCount(); ++i)
+    {
+        if (auto* group = pSourceSet->getGroup(i))
+        {
+            group->setAnimatorOwnsPosition(false);
+            group->setAnimatorOwnsRotation(false);
+            group->setAnimatorOwnsStretch(false);
+        }
+    }
+}
+
 void AnimatorEngine::processActiveActions(ms_t currentTimeMs)
 {
     if (!pSourceSet) return;
@@ -449,7 +618,7 @@ void AnimatorEngine::processActiveActions(ms_t currentTimeMs)
     {
         // Skip if timeline index is invalid or group doesn't exist
         if (action.timelineIndex >= pSourceSet->groupCount() ||
-            !pSourceSet->getActiveGroup(action.timelineIndex))
+            !TimelineGroupBinding::groupForTimeline(pSourceSet, action.timelineIndex))
         {
             continue;
         }

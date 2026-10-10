@@ -637,14 +637,53 @@ namespace AnimatorMath
                 // point - it begins at centre + (ampX*sin(phase), 0, 0). That's inherent to the
                 // parameterisation, hence the dialog labels its start controls "Amplitude X/Y"
                 // rather than "Start".
-                const double theta = 2.0 * juce::MathConstants<double>::pi * clip.count * progress;
                 const double phase = juce::degreesToRadians(clip.phaseDeg);
 
-                return juce::Vector3D<double>(
-                    centerPos.x + start.startOffset.x * std::sin(clip.freqRatioA * theta + phase),
-                    centerPos.y + start.startOffset.y * std::sin(clip.freqRatioB * theta),
-                    centerPos.z
-                );
+                auto figureAt = [&](double p)
+                {
+                    const double theta = 2.0 * juce::MathConstants<double>::pi * clip.count * p;
+                    return juce::Vector3D<double>(
+                        centerPos.x + start.startOffset.x * std::sin(clip.freqRatioA * theta + phase),
+                        centerPos.y + start.startOffset.y * std::sin(clip.freqRatioB * theta),
+                        centerPos.z
+                    );
+                };
+
+                if (!clip.closedPath)
+                    return figureAt(progress);
+
+                // A Lissajous only meets its own start when freqRatio * count is a whole or half
+                // number on both axes - otherwise it stops somewhere along the figure. "Closed path"
+                // therefore walks the figure and then travels back to the start.
+                const auto figureStart = figureAt(0.0);
+                const auto figureEnd = figureAt(1.0);
+                const double returnLength = (figureEnd - figureStart).length();
+
+                if (returnLength < 1e-9)
+                    return figureAt(progress); // it already closes - nothing to add
+
+                // The return leg takes time in proportion to its length, so the speed stays even all
+                // the way round instead of lurching on the final straight. Sampling is the same
+                // approach buildWaypointPath() uses, and at one evaluation per audio block it costs
+                // about as much as a single spline span.
+                double figureLength = 0.0;
+                auto previous = figureStart;
+                constexpr int lengthSamples = 64;
+
+                for (int i = 1; i <= lengthSamples; ++i)
+                {
+                    const auto current = figureAt((double)i / (double)lengthSamples);
+                    figureLength += (current - previous).length();
+                    previous = current;
+                }
+
+                const double figureFraction = figureLength / (figureLength + returnLength);
+
+                if (progress <= figureFraction)
+                    return figureAt(progress / figureFraction);
+
+                const double t = (progress - figureFraction) / (1.0 - figureFraction);
+                return figureEnd + (figureStart - figureEnd) * t;
             }
 
             case MovementType::Rose:

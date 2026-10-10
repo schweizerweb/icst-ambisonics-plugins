@@ -103,7 +103,20 @@ public:
         if(i != paramIndexGroupIndexMap.end())
         {
             int index = i->second;
-            if(parameterIndex == groupParams[index].pStretch->getParameterIndex())
+
+            // The Animator has priority over host automation for whichever properties it is
+            // currently driving - see AmbiGroup::setAnimatorOwnsRotation. Without this the
+            // automation lane overwrote the Animator every block and the clip had no audible
+            // effect. (This also drops the Animator's own notify round-trip back into the group,
+            // which is harmless: the value it would write is the one already there.)
+            auto* group = ((AmbiDataSet*)pSourceSet)->getGroup(index);
+            const bool isStretch = (parameterIndex == groupParams[index].pStretch->getParameterIndex());
+
+            if (group != nullptr && (isStretch ? group->getAnimatorOwnsStretch()
+                                               : group->getAnimatorOwnsRotation()))
+                return;
+
+            if(isStretch)
             {
                 ((AmbiDataSet*)pSourceSet)->setGroupStretch(index, groupParams[index].pStretch->get(), false);
             }

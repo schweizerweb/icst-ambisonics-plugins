@@ -17,10 +17,22 @@ public:
     void setAnimatorState(bool enable);
     void setAutoFollow(bool enable);
     void setDisplayTimeInSeconds(bool enable);
+    void setControlMode(AnimatorControlMode mode);
+    AnimatorControlMode getControlMode() const;
 
     bool getAnimatorState();
     bool getAutoFollow();
     bool getDisplayTimeInSeconds();
+
+    // Guards the LIVE timelines array against reset() reading it while the message thread replaces
+    // it wholesale.
+    //
+    // reset() is the only thing that touches that array from outside the message thread - the host
+    // can call it via prepareToPlay() or AudioProcessor::reset() - and it walks every timeline to
+    // build its own copy. Undo/redo clears and rebuilds the entire array, so without this the two
+    // can collide on an array mid-destruction. Ordinary playback does NOT take this lock:
+    // processAnimationAt() only ever reads copiedTimelines, which is private to the engine.
+    const juce::CriticalSection& getTimelinesLock() const { return timelinesLock; }
 
 private:
     struct ActiveMovement
@@ -83,6 +95,26 @@ private:
     void startMovementClip(int timelineIndex, const MovementClip& clip, ms_t currentTimeMs, ms_t elapsedTime);
     void startActionClip(int timelineIndex, const ActionClip& clip, ms_t currentTimeMs, ms_t elapsedTime);
     void processActiveMovements(ms_t currentTimeMs);
+
+    // Animator-over-automation priority - see AmbiGroup::setAnimatorOwns* and AnimatorControlMode.
+    //
+    // Recomputed in full on every call rather than claimed and released as clips start and stop:
+    // the wider control modes own a group between clips too, which a per-clip claim cannot express,
+    // and one authoritative pass is far easier to reason about than claims scattered across the
+    // movement and action loops.
+    void updateOwnership(ms_t positionMs);
+    void releaseAllOwnership();
+
+    // First and last clip time per timeline, per layer - the spans the control modes are defined
+    // against. Computed once in reset(), since clips can't change without one.
+    struct TimelineSpan
+    {
+        bool hasMovement = false;
+        bool hasAction = false;
+        ms_t movementStart = 0, movementEnd = 0;
+        ms_t actionStart = 0, actionEnd = 0;
+    };
+    juce::Array<TimelineSpan> timelineSpans;
     void processActiveActions(ms_t currentTimeMs);
     void processSingleAction(int timelineIndex, const ActionDefinition& actionDef, double progress, const ActiveAction& activeAction);
     void processRotationAction(int timelineIndex, const ActionDefinition& actionDef, double progress, const ActiveAction& activeAction);
@@ -96,6 +128,7 @@ private:
     juce::Vector3D<double> getGroupPosition(int timelineIndex);
 
     // Member variables
+    juce::CriticalSection timelinesLock;
     bool needsPreRender = false;
     ms_t lastPositionMs = 0;
     double sampleRate = 44100.0;

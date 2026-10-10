@@ -2,6 +2,8 @@
 #include "MovementClipEditor.h"
 #include "ActionClipEditor.h"
 #include "ClipEditorDialogManager.h"
+#include "TimelineGroupBinding.h"
+#include "AnimatorMath.h"   // isRotationAction, for the undefined-start-chain warning
 
 TimelineComponent::TimelineComponent()
 {
@@ -112,7 +114,7 @@ void TimelineComponent::changeListenerCallback(juce::ChangeBroadcaster* source)
     
         // check if group count changed
         int previousGroupCount = timelineValidationStates.size();
-        int currentGroupCount = pSourceSet->activeGroupCount();
+        int currentGroupCount = TimelineGroupBinding::slotCount(pSourceSet);
         
         if (currentGroupCount != previousGroupCount)
         {
@@ -125,7 +127,7 @@ void TimelineComponent::syncTimelinesToGroupCount()
 {
     if (pSourceSet == nullptr) return;
     
-    int currentGroupCount = pSourceSet->activeGroupCount();
+    int currentGroupCount = TimelineGroupBinding::slotCount(pSourceSet);
     int currentTimelineCount = timelines != nullptr ? timelines->size() : 0;
     
     // Update validation states array size to match group count
@@ -187,7 +189,7 @@ void TimelineComponent::updateTimelineValidationStates()
 {
     if (timelines == nullptr || pSourceSet == nullptr) return;
     
-    int groupCount = pSourceSet->activeGroupCount();
+    int groupCount = TimelineGroupBinding::slotCount(pSourceSet);
     int timelineCount = timelines->size();
     
     // Ensure validation states array is the correct size
@@ -222,7 +224,7 @@ void TimelineComponent::validateTimelineSelection()
 {
     if (pSourceSet == nullptr) return;
     
-    int groupCount = pSourceSet->activeGroupCount();
+    int groupCount = TimelineGroupBinding::slotCount(pSourceSet);
     
     // If current selection is beyond group count, change to first timeline
     if (currentTimelineIndex >= groupCount)
@@ -366,8 +368,7 @@ void TimelineComponent::paint(juce::Graphics& g)
         
         if (pSourceSet != nullptr)
         {
-            int groupCount = pSourceSet->activeGroupCount();
-            isValid = (timelineIndex < groupCount);
+            isValid = TimelineGroupBinding::isTimelineBound(pSourceSet, timelineIndex);
         }
         
         const bool isCurrentTimeline = (timelineIndex == currentTimelineIndex);
@@ -493,6 +494,7 @@ void TimelineComponent::paint(juce::Graphics& g)
                     // Check if this clip is selected
                     const bool isSelected = isClipSelected(timelineIndex, layerIndex, clipIndex, isMovementClip);
                     const bool isOverlapping = isClipOverlappingSiblings(timelineIndex, layerIndex, clipIndex);
+                    const bool startsUndefined = clipStartsUndefinedChain(timelineIndex, clipIndex, isMovementClip);
                     const bool isMuted = clip->muted;
 
                     // Clip background with disabled state
@@ -524,6 +526,22 @@ void TimelineComponent::paint(juce::Graphics& g)
                     {
                         g.setColour(juce::Colours::white.withAlpha(isValid ? 0.35f : 0.15f));
                         g.drawLine(bounds.getX(), bounds.getBottom(), bounds.getRight(), bounds.getY(), 1.5f);
+                    }
+
+                    // "Starts from wherever the group happens to be" marker: an amber corner wedge,
+                    // deliberately quieter than the red overlap warning since this is a caution, not
+                    // an error - the clip plays fine, it just won't replay identically.
+                    if (startsUndefined && !isOverlapping)
+                    {
+                        juce::Path wedge;
+                        const float w = juce::jmin(9.0f, bounds.getWidth());
+                        wedge.startNewSubPath(bounds.getX(), bounds.getY());
+                        wedge.lineTo(bounds.getX() + w, bounds.getY());
+                        wedge.lineTo(bounds.getX(), bounds.getY() + w);
+                        wedge.closeSubPath();
+
+                        g.setColour(juce::Colours::orange.withAlpha(isValid ? 0.85f : 0.35f));
+                        g.fillPath(wedge);
                     }
 
                     // Overlap warning tint, drawn under the border so the border reads crisply on top
@@ -778,8 +796,7 @@ void TimelineComponent::mouseDown(const juce::MouseEvent& event)
         bool isValid = false;
         if (pSourceSet != nullptr)
         {
-            int groupCount = pSourceSet->activeGroupCount();
-            isValid = (clickedTimelineIndex < groupCount);
+            isValid = TimelineGroupBinding::isTimelineBound(pSourceSet, clickedTimelineIndex);
         }
 
         // TODO: disable auto follow on click
@@ -815,8 +832,7 @@ void TimelineComponent::mouseDown(const juce::MouseEvent& event)
         bool isTimelineDisabled = false;
         if (pSourceSet != nullptr)
         {
-            int groupCount = pSourceSet->activeGroupCount();
-            bool isValid = (clipBounds.timelineIndex < groupCount);
+            bool isValid = TimelineGroupBinding::isTimelineBound(pSourceSet, clipBounds.timelineIndex);
             bool hasClips = true; // We're clicking on a clip, so it has clips
             
             isTimelineDisabled = !isValid && hasClips;
@@ -925,8 +941,7 @@ void TimelineComponent::mouseDoubleClick(const juce::MouseEvent& event)
     // Don't open the editor for clips on disabled (invalid) timelines
     if (pSourceSet != nullptr)
     {
-        int groupCount = pSourceSet->activeGroupCount();
-        if (clipBounds.timelineIndex >= groupCount)
+        if (!TimelineGroupBinding::isTimelineBound(pSourceSet, clipBounds.timelineIndex))
             return;
     }
 
@@ -1133,8 +1148,7 @@ void TimelineComponent::mouseMove(const juce::MouseEvent& event)
         bool isTimelineDisabled = false;
         if (pSourceSet != nullptr)
         {
-            int groupCount = pSourceSet->activeGroupCount();
-            bool isValid = (clipBounds.timelineIndex < groupCount);
+            bool isValid = TimelineGroupBinding::isTimelineBound(pSourceSet, clipBounds.timelineIndex);
             bool hasClips = true; // We're over a clip
             
             isTimelineDisabled = !isValid && hasClips;
@@ -1467,7 +1481,7 @@ void TimelineComponent::updateScrollBars()
     }
 }
 
-juce::String TimelineComponent::generateClipFullInfo(int timelineIndex, int layerIndex, int /*clipIndex*/, bool isMovementClip, const Clip& clip) const
+juce::String TimelineComponent::generateClipFullInfo(int timelineIndex, int layerIndex, int clipIndex, bool isMovementClip, const Clip& clip) const
 {
     juce::String info;
     
@@ -1488,7 +1502,7 @@ juce::String TimelineComponent::generateClipFullInfo(int timelineIndex, int laye
     {
         const auto& movementClip = static_cast<const MovementClip&>(clip);
         info << "Type: " << movementTypeToString(movementClip.movementType) << "\n";
-        info << (movementClip.useStartPoint ? "Defined start position" : "Undefined start position") << "\n";
+        info << (movementClip.useStartPoint ? "Defined start position" : "Inherits its start position") << "\n";
 
         if (movementTypeUsesWaypoints(movementClip.movementType))
             info << "Waypoints: " << movementClip.waypoints.size() << "\n";
@@ -1499,6 +1513,14 @@ juce::String TimelineComponent::generateClipFullInfo(int timelineIndex, int laye
         info << "Actions: " << actionClip.actions.size() << "\n";
     }
     
+
+    // Matches the amber corner wedge drawn on this clip exactly - the marker on its own tells you
+    // something is worth knowing, this says what.
+    if (clipStartsUndefinedChain(timelineIndex, clipIndex, isMovementClip))
+    {
+        info << "\n! First clip to use this - it starts from whatever state the group happens to be\n";
+        info << "  in, so the timeline will not replay identically. Define a start value to pin it.\n";
+    }
     return info;
 }
 
@@ -1582,6 +1604,88 @@ bool TimelineComponent::getClipAndBounds(const TimelineModel* timeline, int time
     outClip = clip;
     outBounds = bounds;
     return true;
+}
+
+// Does this action clip actually drive the given quantity (rotation, or stretch)?
+static bool actionClipUses(const ActionClip& clip, bool rotation)
+{
+    for (const auto& action : clip.actions)
+    {
+        if (action.getTiming() == TimingType::None)
+            continue;
+
+        if (rotation ? AnimatorMath::isRotationAction(action.getAction())
+                     : (action.getAction() == ActionType::Stretch))
+            return true;
+    }
+
+    return false;
+}
+
+// ...and does it drive it without saying where to start from?
+static bool actionClipLacksStart(const ActionClip& clip, bool rotation)
+{
+    for (const auto& action : clip.actions)
+    {
+        if (action.getTiming() == TimingType::None)
+            continue;
+
+        const bool matches = rotation ? AnimatorMath::isRotationAction(action.getAction())
+                                      : (action.getAction() == ActionType::Stretch);
+
+        if (matches && !action.getUseStartValue())
+            return true;
+    }
+
+    return false;
+}
+
+bool TimelineComponent::clipStartsUndefinedChain(int timelineIndex, int clipIndex, bool isMovementClip) const
+{
+    auto* timeline = getTimelineModel(timelineIndex);
+    if (timeline == nullptr) return false;
+
+    if (isMovementClip)
+    {
+        if (clipIndex < 0 || clipIndex >= timeline->movement.clips.size()) return false;
+
+        const auto& clip = timeline->movement.clips.getReference(clipIndex);
+        if (clip.useStartPoint)
+            return false;
+
+        // Only the earliest movement clip starts the chain.
+        for (int i = 0; i < timeline->movement.clips.size(); ++i)
+            if (i != clipIndex && timeline->movement.clips.getReference(i).start < clip.start)
+                return false;
+
+        return true;
+    }
+
+    if (clipIndex < 0 || clipIndex >= timeline->actions.clips.size()) return false;
+
+    const auto& clip = timeline->actions.clips.getReference(clipIndex);
+
+    // Rotation and Stretch are independent chains - a clip can pin one and inherit the other.
+    for (const bool rotation : { true, false })
+    {
+        if (!actionClipLacksStart(clip, rotation))
+            continue;
+
+        bool anEarlierClipAlreadyUsesIt = false;
+
+        for (int i = 0; i < timeline->actions.clips.size() && !anEarlierClipAlreadyUsesIt; ++i)
+        {
+            if (i == clipIndex) continue;
+
+            const auto& other = timeline->actions.clips.getReference(i);
+            anEarlierClipAlreadyUsesIt = (other.start < clip.start) && actionClipUses(other, rotation);
+        }
+
+        if (!anEarlierClipAlreadyUsesIt)
+            return true;
+    }
+
+    return false;
 }
 
 bool TimelineComponent::isClipOverlappingSiblings(int timelineIndex, int layerIndex, int clipIndex) const

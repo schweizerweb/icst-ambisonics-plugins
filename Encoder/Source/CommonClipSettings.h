@@ -32,6 +32,12 @@ public:
         juce::String accepted;
         for (auto c : newInput)
         {
+            // A comma is accepted as a decimal separator and stored as a point. Without this it was
+            // silently DROPPED rather than rejected, so a German/French keyboard's "1,5" became "15"
+            // - ten times the intended value, with nothing on screen to suggest anything went wrong.
+            if (c == ',')
+                c = '.';
+
             if (!juce::CharacterFunctions::isDigit(c) && c != '.')
                 continue;
 

@@ -265,6 +265,17 @@ private:
     // clear visual warning rather than only surfaced as a status bar message.
     bool isClipOverlappingSiblings(int timelineIndex, int layerIndex, int clipIndex) const;
 
+    // True when this clip begins a chain whose outcome depends on whatever state the group happened
+    // to be in, so the timeline does not replay identically.
+    //
+    // Only the FIRST clip to use a given quantity is flagged. A later clip without a start value
+    // inherits deterministically from the one before it, so marking those too would be noise - it is
+    // the head of the chain that has nothing defined to start from.
+    //
+    // Deliberately a warning and not a restriction: "move from wherever we are to a defined
+    // position" is a perfectly reasonable thing to want.
+    bool clipStartsUndefinedChain(int timelineIndex, int clipIndex, bool isMovementClip) const;
+
     // Snapping support, so clips can easily be placed exactly touching (not overlapping) without
     // pixel-perfect dragging. Collects the start/end times of every clip in the given layer except
     // the ones being dragged (excludeClipIndices), to snap against.

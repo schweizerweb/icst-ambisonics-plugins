@@ -80,6 +80,20 @@ void AudioParameterFloatAmbi::setValue(float newValue)
 	    return;
 	}
 	
+	// The Animator has priority over host automation for a group's position: while a movement clip
+	// is driving this group, the incoming automation value is dropped rather than fighting it. Both
+	// used to write setGroupX/Y/Z with no arbitration, so an automated group ignored the Animator
+	// entirely. Returning before `value` is touched also leaves the exposed parameter reading back
+	// what the Animator last reported, instead of flickering between the two.
+	if (type == GX || type == GY || type == GZ)
+	{
+		if (auto* group = pAmbiPoints->getGroup(ambiIndex))
+		{
+			if (group->getAnimatorOwnsPosition())
+				return;
+		}
+	}
+
 	float newValueScaled = range.convertFrom0to1(newValue);
 	if (!approximatelyEqual(value, newValueScaled))
 	{

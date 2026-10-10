@@ -115,6 +115,7 @@ SET(SRC_FILES
 	../Source/TimelineTypes.h
 	../Source/TimelineModel.h
 	../Source/TimelineComponent.h
+	../Source/TimelineGroupBinding.h
 	../Source/TimelineComponent.cpp
 	../Source/TimelineViewport.h
 	../Source/TimelineViewport.cpp

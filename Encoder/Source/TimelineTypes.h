@@ -52,5 +52,7 @@ inline ms_t parseTimeValue(const juce::String& text, bool displayInSeconds)
     if (!displayInSeconds)
         return static_cast<ms_t>(text.getLargeIntValue());
 
-    return static_cast<ms_t>(std::llround(text.getDoubleValue() * 1000.0));
+    // getDoubleValue() only understands a point, so a comma is normalised here too - the editor's
+    // input filter already does this for typing, but text can also arrive by paste.
+    return static_cast<ms_t>(std::llround(text.replaceCharacter(',', '.').getDoubleValue() * 1000.0));
 }

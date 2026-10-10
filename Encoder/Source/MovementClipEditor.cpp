@@ -814,7 +814,7 @@ void MovementClipEditor::updateControlVisibility()
 
     setRowVisible(countLabel, countSlider, showsCount());
     setRowVisible(radiusChangeLabel, radiusChangeSlider, showsRadiusChange());
-    setRowVisible(closedPathToggle, closedPathInfo, showsWaypointTable());
+    setRowVisible(closedPathToggle, closedPathInfo, showsClosedPathToggle());
     setRowVisible(tensionLabel, tensionSlider, showsTension());
     tensionInfo.setVisible(showsTension());
     setRowVisible(heightRiseLabel, heightRiseSlider, showsHeightRise());
@@ -923,6 +923,11 @@ bool MovementClipEditor::showsRadiusChange() const
     return type == MovementType::Spiral || type == MovementType::Helix;
 }
 
+bool MovementClipEditor::showsClosedPathToggle() const
+{
+    return movementTypeSupportsClosedPath(getSelectedMovementType());
+}
+
 bool MovementClipEditor::showsTension() const    { return getSelectedMovementType() == MovementType::Spline; }
 bool MovementClipEditor::showsHeightRise() const { return getSelectedMovementType() == MovementType::Helix; }
 bool MovementClipEditor::showsFreqB() const      { return getSelectedMovementType() == MovementType::Lissajous; }
@@ -978,8 +983,11 @@ int MovementClipEditor::getMovementControlsHeight() const
     // The table stretches into whatever the fixed-height column leaves over, so this is only its
     // minimum - enough to be usable if a future type ever squeezes it. The closed-path toggle sits
     // above it on its own row.
+    if (showsClosedPathToggle())
+        height += row;
+
     if (showsWaypointTable())
-        height += row + verticalSpacing + getWaypointTableHeight() + verticalSpacing + rowHeight;
+        height += verticalSpacing + getWaypointTableHeight() + verticalSpacing + rowHeight;
 
     return height;
 }
@@ -1094,8 +1102,9 @@ void MovementClipEditor::layoutMovementControls(juce::Rectangle<int> area)
     layoutParamRow(showsPhase(), phaseLabel, phaseSlider);
     layoutParamRow(showsRandomSeed(), randomSeedLabel, randomSeedSlider);
 
-    // Closed-path toggle, directly above the waypoint table it applies to.
-    if (showsWaypointTable())
+    // Closed-path toggle, directly above the waypoint table it applies to (and on its own for
+    // Lissajous, which has no table).
+    if (showsClosedPathToggle())
     {
         auto closedRow = area.removeFromTop(rowHeight);
         auto closedArea = closedRow.removeFromLeft(labelWidth).withTrimmedLeft(labelLeftMargin);

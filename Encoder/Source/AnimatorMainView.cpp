@@ -3,6 +3,7 @@
 #include "../../Common/SvgHelper.h"
 #include "../../Common/ScalingInfo.h"
 #include "../../Common/UiState.h"
+#include "TimelineGroupBinding.h"
 
 namespace
 {
@@ -165,7 +166,16 @@ void AnimatorMainView::applyUndoRedo(bool isUndo)
 
     const auto name = isUndo ? undo->getUndoName() : undo->getRedoName();
 
-    if (!(isUndo ? undo->undo(*timelines) : undo->redo(*timelines)))
+    // Scoped tightly around the array replacement only: this destroys and rebuilds every
+    // TimelineModel, and AnimatorEngine::reset() may be walking the same array from an audio-thread
+    // callback. The UI refresh below deliberately happens outside the lock.
+    bool applied = false;
+    {
+        const juce::ScopedLock lock(pAnimatorEngine->getTimelinesLock());
+        applied = isUndo ? undo->undo(*timelines) : undo->redo(*timelines);
+    }
+
+    if (!applied)
         return;
 
     // The timelines array has been rebuilt, so anything addressing it by index has to be reset -
@@ -269,14 +279,28 @@ juce::PopupMenu AnimatorMainView::MainMenuBarModel::getMenuForIndex(int topLevel
                 // Remove Timeline submenu
                 juce::PopupMenu removeSubMenu;
 
-                // Add entries for each existing timeline
+                // Only timelines that are NOT bound to a group can actually be removed. There is one
+                // timeline slot per group slot, so deleting a bound one is undone immediately by
+                // TimelineComponent::syncTimelinesToGroupCount() re-creating it - which looked
+                // exactly like the menu item doing nothing at all. Offering only the removable ones
+                // (and saying why when there are none) replaces that dead end with an explanation.
                 if (owner->timelines != nullptr && !owner->timelines->isEmpty())
                 {
+                    bool anyRemovable = false;
+
                     for (int i = 0; i < owner->timelines->size(); ++i)
                     {
+                        if (TimelineGroupBinding::isTimelineBound(owner->pSourceSet, i))
+                            continue;
+
                         juce::String timelineName = "Group " + juce::String(i + 1);
                         removeSubMenu.addItem(300 + i, "Remove " + timelineName);
+                        anyRemovable = true;
                     }
+
+                    if (!anyRemovable)
+                        removeSubMenu.addItem(399, "(every timeline belongs to a group)", false, false);
+
                     removeSubMenu.addSeparator();
                 }
 
@@ -575,6 +599,9 @@ void AnimatorMainView::applyImportedGroups(const juce::OwnedArray<TimelineModel>
 
     pushUndoStep("Import Scene");
 
+    // Import adds and replaces whole timelines - same cross-thread hazard as undo/redo.
+    const juce::ScopedLock timelinesLock(pAnimatorEngine->getTimelinesLock());
+
     // insertTimelineAtCursor() pushes a step of its own; without suppressing it here, importing N
     // groups would leave N+1 entries in the history instead of the single "Import Scene" above.
     std::unique_ptr<AnimatorUndoManager::ScopedSuppressor> undoSuppressor;
@@ -643,10 +670,16 @@ void AnimatorMainView::showPreferencesDialog()
     const bool initialDisplayInSeconds = timelineViewport->getTimelineComponent()->isDisplayTimeInSeconds();
 
     auto content = std::make_unique<PreferencesOptionsComponent>(initialDisplayInSeconds,
+        pAnimatorEngine->getControlMode(),
         [safeThis](bool displayInSeconds)
         {
             if (safeThis != nullptr)
                 safeThis->setDisplayTimeInSeconds(displayInSeconds);
+        },
+        [safeThis](AnimatorControlMode mode)
+        {
+            if (safeThis != nullptr && safeThis->pAnimatorEngine != nullptr)
+                safeThis->pAnimatorEngine->setControlMode(mode);
         },
         [safeThis]
         {
@@ -825,6 +858,10 @@ void AnimatorMainView::loadDemoContent()
         timelines = new juce::OwnedArray<TimelineModel>();
 
     pushUndoStep("Load Demo Scene");
+
+    // Same hazard as undo/redo: this destroys every TimelineModel, and AnimatorEngine::reset() may
+    // be walking the array from a host callback. See AnimatorEngine::getTimelinesLock().
+    const juce::ScopedLock timelinesLock(pAnimatorEngine->getTimelinesLock());
 
     timelines->clear(true);
 
@@ -1465,8 +1502,13 @@ bool AnimatorMainView::hasInvalidTimelines() const
     if (timelines == nullptr || pAnimatorEngine == nullptr || pSourceSet == nullptr)
         return false;
         
-    int groupCount = pSourceSet->activeGroupCount();
-    return timelines->size() > groupCount;
+    // "Invalid" is now per timeline rather than a tail beyond a count: with slot binding a timeline
+    // can be unbound because its own group was disabled, even while later ones are still fine.
+    for (int i = 0; i < timelines->size(); ++i)
+        if (!TimelineGroupBinding::isTimelineBound(pSourceSet, i))
+            return true;
+
+    return false;
 }
 
 juce::Array<int> AnimatorMainView::getInvalidTimelineIndices() const
@@ -1476,12 +1518,9 @@ juce::Array<int> AnimatorMainView::getInvalidTimelineIndices() const
     if (timelines == nullptr || pAnimatorEngine == nullptr || pSourceSet == nullptr)
         return invalidIndices;
         
-    int groupCount = pSourceSet->activeGroupCount();
-    
-    for (int i = groupCount; i < timelines->size(); ++i)
-    {
-        invalidIndices.add(i);
-    }
+    for (int i = 0; i < timelines->size(); ++i)
+        if (!TimelineGroupBinding::isTimelineBound(pSourceSet, i))
+            invalidIndices.add(i);
     
     return invalidIndices;
 }
